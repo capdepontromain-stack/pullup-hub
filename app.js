@@ -41,6 +41,7 @@ function showPage(id) {
   if (id === 'acquisition' && typeof loadAcquisition === 'function') loadAcquisition();
   if (id === 'citations' && typeof loadCitationsNap === 'function') loadCitationsNap();
   if (id === 'gposts' && typeof loadPostsGoogle === 'function') loadPostsGoogle();
+  if (id === 'a-valider' && typeof avCharger === 'function') avCharger();
   if (id === 'relances' && typeof loadRelancesDevis === 'function') loadRelancesDevis();
   if (id === 'animateurs' && typeof loadAnimateurs === 'function') loadAnimateurs();
   if (id === 'dashboard' && typeof renderAvisBandeau === 'function') renderAvisBandeau();
@@ -66,15 +67,12 @@ document.querySelectorAll('.nav-item').forEach(item => {
     try {
       const order = JSON.parse(saved);
       // Si des onglets manquent dans l'ordre sauvegardé, on efface et on repart de zéro
-      const hasAll = allPages.every(p => order.includes(p));
-      if (!hasAll) {
-        localStorage.removeItem('pullup_nav_order');
-      } else {
-        order.forEach(page => {
-          const el = nav.querySelector(`[data-page="${page}"]`);
-          if (el) nav.appendChild(el);
-        });
-      }
+      // 08/12/2026 : un nouvel onglet ne fait plus perdre l'ordre choisi.
+      // Les onglets connus reprennent leur place ; un onglet nouveau reste en tête.
+      order.forEach(page => {
+        const el = nav.querySelector(`[data-page="${page}"]`);
+        if (el) nav.appendChild(el);
+      });
     } catch(e) {
       localStorage.removeItem('pullup_nav_order');
     }
@@ -2973,4 +2971,163 @@ async function sauverFicheAnimateur(id) {
   const modal = document.getElementById('anim-modal');
   if (modal) modal.remove();
   loadAnimateurs();
+}
+
+// ===== À VALIDER (08/12/2026) =====
+// File des brouillons préparés par les agents Claude (table Supabase a_valider).
+// Romain relit et décide en un clic. Le Hub n'envoie jamais rien lui-même :
+// un mail validé reste un brouillon Gmail, que Romain envoie depuis Gmail.
+const AV_TYPES = {
+  mail: { ico: '✉️', nom: 'Mail' },
+  devis: { ico: '🧾', nom: 'Devis' },
+  facture: { ico: '💶', nom: 'Facture' },
+  presentation: { ico: '📊', nom: 'Présentation' },
+  post: { ico: '📣', nom: 'Post réseaux' },
+  whatsapp: { ico: '💬', nom: 'WhatsApp' },
+  document: { ico: '📄', nom: 'Document' },
+  autre: { ico: '📌', nom: 'Autre' }
+};
+const AV_STATUTS = { a_valider: 'En attente', a_modifier: 'À modifier', valide: 'Validé', refuse: 'Refusé', fait: 'Envoyé / fait' };
+const AV_COULEURS = { a_valider: 'var(--gold)', a_modifier: '#ff9800', valide: '#4caf50', refuse: '#e74c3c', fait: '#4A9EFF' };
+let _avItems = [];
+let _avFiltre = 'a_valider';
+
+function avEsc(t) {
+  return String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function avLienSur(u) { return /^https?:\/\//i.test(String(u || '')) ? u : ''; }
+function avDate(d, avecHeure) {
+  if (!d) return '';
+  const o = avecHeure ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short' };
+  return new Date(d).toLocaleString('fr-FR', o);
+}
+
+async function avCharger() {
+  const liste = document.getElementById('av-liste');
+  const { data, error } = await sb.from('a_valider').select('*').order('created_at', { ascending: false }).limit(300);
+  if (error) {
+    if (liste) liste.innerHTML = `<div class="card"><p style="color:var(--text2);text-align:center;padding:2rem">La file « À valider » n'est pas encore active (table a_valider absente).<br><small>${avEsc(error.message)}</small></p></div>`;
+    return;
+  }
+  _avItems = data || [];
+  avCompter();
+  avAfficher();
+}
+
+function avCompter() {
+  ['a_valider', 'a_modifier', 'valide'].forEach(s => {
+    const el = document.getElementById('av-n-' + s);
+    const n = _avItems.filter(i => i.statut === s).length;
+    if (el) el.textContent = n ? '(' + n + ')' : '';
+  });
+  avPastille(_avItems.filter(i => i.statut === 'a_valider').length);
+}
+
+function avFiltrer(btn) {
+  document.querySelectorAll('#av-filtres .editorial-filter').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  _avFiltre = btn.dataset.f;
+  avAfficher();
+}
+
+function avAfficher() {
+  const liste = document.getElementById('av-liste');
+  if (!liste) return;
+  const items = _avItems.filter(i => i.statut === _avFiltre);
+  if (!items.length) {
+    const vide = _avFiltre === 'a_valider' ? 'Rien à valider pour l\'instant 👌' : 'Aucun élément ici';
+    liste.innerHTML = `<div style="text-align:center;color:var(--text3);padding:3rem">${vide}</div>`;
+    return;
+  }
+  liste.innerHTML = items.map(avCarte).join('');
+}
+
+function avCarte(i) {
+  const t = AV_TYPES[i.type] || AV_TYPES.autre;
+  const c = AV_COULEURS[i.statut] || 'var(--text2)';
+  const lien = avLienSur(i.lien);
+  const infos = [
+    i.destinataire ? 'Pour : <strong style="color:var(--text)">' + avEsc(i.destinataire) + '</strong>' : '',
+    i.client && i.client !== i.destinataire ? 'Client : ' + avEsc(i.client) : '',
+    i.montant_ht != null ? Number(i.montant_ht).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' € HT' : '',
+    i.echeance ? '<span style="color:#ff9800">avant le ' + avDate(i.echeance) + '</span>' : ''
+  ].filter(Boolean).join(' · ');
+  const btn = (txt, fn, fond, coul) => `<button onclick="${fn}" style="background:${fond};color:${coul || '#000'};border:none;border-radius:8px;padding:9px 14px;font-weight:700;font-size:.85rem;cursor:pointer">${txt}</button>`;
+  let actions = '';
+  if (i.statut === 'a_valider') {
+    actions = btn(i.type === 'mail' ? '✅ C\'est bon' : '✅ Valider', `avDecider('${i.id}','valide')`, '#4caf50', '#fff')
+      + btn('✏️ À modifier', `avDecider('${i.id}','a_modifier')`, '#ff9800')
+      + btn('❌ Refuser', `avDecider('${i.id}','refuse')`, 'var(--bg4)', 'var(--text2)');
+  } else if (i.statut === 'valide') {
+    actions = btn('📤 Marquer envoyé / fait', `avDecider('${i.id}','fait')`, '#4A9EFF', '#fff')
+      + btn('↩︎ Remettre en attente', `avDecider('${i.id}','a_valider')`, 'var(--bg4)', 'var(--text2)');
+  } else {
+    actions = btn('↩︎ Remettre en attente', `avDecider('${i.id}','a_valider')`, 'var(--bg4)', 'var(--text2)');
+  }
+  const ouvrir = lien ? `<a href="${avEsc(lien)}" target="_blank" rel="noopener" style="background:var(--gold);color:#000;border-radius:8px;padding:9px 14px;font-weight:700;font-size:.85rem;text-decoration:none">${i.type === 'mail' ? 'Ouvrir le brouillon dans Gmail' : 'Ouvrir'} ↗</a>` : '';
+  const copier = i.contenu ? btn('📋 Copier le texte', `avCopier('${i.id}')`, 'var(--bg4)', 'var(--text)') : '';
+  return `<div style="background:var(--bg3);border:1px solid var(--border);border-left:3px solid ${c};border-radius:10px;padding:16px 18px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+      <span style="font-size:1.1rem">${t.ico}</span>
+      <span style="font-weight:700;font-size:.98rem;flex:1;min-width:200px">${avEsc(i.titre)}</span>
+      <span style="font-size:.72rem;background:var(--bg4);border-radius:4px;padding:2px 8px;color:var(--text2)">${t.nom}</span>
+    </div>
+    ${infos ? `<div style="font-size:.82rem;color:var(--text2);margin-bottom:8px">${infos}</div>` : ''}
+    ${i.contenu ? `<details ${i.statut === 'a_valider' ? 'open' : ''} style="margin-bottom:10px"><summary style="cursor:pointer;font-size:.8rem;color:var(--text3)">Le texte</summary>
+      <div style="margin-top:8px;font-size:.88rem;white-space:pre-wrap;line-height:1.55;background:var(--bg2);border-radius:8px;padding:12px 14px;max-height:420px;overflow:auto">${avEsc(i.contenu)}</div></details>` : ''}
+    ${i.fichier ? `<div style="font-size:.78rem;color:var(--text3);margin-bottom:8px;word-break:break-all">📁 Sur le Mac : ${avEsc(i.fichier)}</div>` : ''}
+    ${i.commentaire ? `<div style="font-size:.85rem;background:#ff980018;border:1px solid #ff980055;border-radius:8px;padding:8px 12px;margin-bottom:10px">📝 Ta note : ${avEsc(i.commentaire)}</div>` : ''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${ouvrir}${actions}${copier}</div>
+    <div style="margin-top:10px;font-size:.72rem;color:var(--text3)">Préparé${i.agent ? ' par l\'agent ' + avEsc(i.agent) : ''} le ${avDate(i.created_at, true)}${i.decide_le ? ' · ' + AV_STATUTS[i.statut] + ' le ' + avDate(i.decide_le, true) + (i.decide_par ? ' par ' + avEsc(i.decide_par) : '') : ''}</div>
+  </div>`;
+}
+
+async function avDecider(id, statut) {
+  const item = _avItems.find(i => i.id === id);
+  if (!item) return;
+  const maj = { statut };
+  if (statut === 'a_modifier') {
+    const note = prompt('Qu\'est-ce qu\'il faut changer ?', item.commentaire || '');
+    if (note === null) return;
+    maj.commentaire = note.trim() || null;
+  }
+  if (statut === 'a_valider') { maj.decide_le = null; maj.decide_par = null; }
+  else { maj.decide_le = new Date().toISOString(); maj.decide_par = (currentProfile?.name || '').split(' ')[0] || null; }
+  const { error } = await sb.from('a_valider').update(maj).eq('id', id);
+  if (error) { showToast('Erreur : ' + error.message); return; }
+  Object.assign(item, maj);
+  avCompter();
+  avAfficher();
+  const msg = { valide: 'Validé ✓', a_modifier: 'Noté : à modifier', refuse: 'Refusé', fait: 'Marqué envoyé ✓', a_valider: 'Remis en attente' }[statut];
+  showToast(msg);
+  if (statut === 'valide' && item.type === 'mail' && avLienSur(item.lien)) window.open(item.lien, '_blank', 'noopener');
+}
+
+function avCopier(id) {
+  const item = _avItems.find(i => i.id === id);
+  if (!item?.contenu) return;
+  navigator.clipboard.writeText(item.contenu).then(() => showToast('Texte copié ✓'), () => showToast('Copie impossible'));
+}
+
+function avPastille(n) {
+  const b = document.getElementById('nav-badge-a-valider');
+  if (!b) return;
+  if (n > 0) { b.textContent = n > 99 ? '99+' : n; b.style.display = 'inline-flex'; }
+  else b.style.display = 'none';
+}
+
+async function avInitPastille() {
+  const compter = async () => {
+    const { count, error } = await sb.from('a_valider').select('id', { count: 'exact', head: true }).eq('statut', 'a_valider');
+    if (!error) avPastille(count || 0);
+  };
+  compter();
+  setInterval(compter, 120000);
+  sb.channel('a-valider-realtime')
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'a_valider' }, () => {
+      compter();
+      showToast('📥 Nouveau brouillon à valider');
+      if (document.getElementById('page-a-valider')?.classList.contains('active')) avCharger();
+    })
+    .subscribe();
 }

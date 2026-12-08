@@ -2635,6 +2635,7 @@ async function initApp() {
   if (isAdmin()) {
     document.querySelectorAll('.nav-admin-only').forEach(el => el.style.display = '');
   }
+  if (isAdmin() && typeof avInitPastille === 'function') avInitPastille();
 }
 
 async function loadDevisBadge() {
